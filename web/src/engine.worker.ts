@@ -51,6 +51,8 @@ function dispatch({ method, args }: Request): unknown {
       return core.encode_share(stringArg(args, 0), stringArg(args, 1), stringArg(args, 2), stringArg(args, 3));
     case "inspect_share":
       return core.inspect_share(bytesArg(args, 0));
+    case "encode_folder_share":
+      return core.encode_folder_share(stringArg(args, 0), stringArg(args, 1), stringArg(args, 2));
     case "import_share":
       return core.import_share(stringArg(args, 0), bytesArg(args, 1));
     default:

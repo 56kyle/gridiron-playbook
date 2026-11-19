@@ -327,6 +327,71 @@ p {
 .play-library > :not(.play-list) {
   flex-shrink: 0;
 }
+.folder-heading,
+.folder-actions {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.folder-heading button,
+.folder-actions button {
+  font-size: 0.72rem;
+  padding: 0.35rem 0.5rem;
+}
+.folder-list {
+  max-height: 200px;
+  overflow-y: auto;
+  margin-bottom: 10px;
+  scrollbar-width: thin;
+}
+.folder-list button {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  border-color: transparent;
+  background: transparent;
+  text-align: left;
+  font-weight: 500;
+}
+.folder-list button span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.folder-list button span:last-child {
+  color: var(--muted);
+}
+.folder-list [aria-current="true"] {
+  background: var(--selected);
+  border-color: var(--line);
+}
+.best-mark {
+  color: var(--route-yellow) !important;
+}
+.best-toggle {
+  flex-shrink: 0;
+  border: 0;
+  background: transparent;
+}
+.play-organization {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+  grid-column: 1 / -1;
+}
+.play-organization select {
+  min-width: 0;
+}
+.preview-folder {
+  display: block;
+  color: var(--muted);
+  font-size: 0.8rem;
+  padding: 8px;
+  overflow-wrap: anywhere;
+}
 .panel-heading {
   display: flex;
   align-items: center;
@@ -366,6 +431,9 @@ p {
 }
 .toolbar-spacer {
   flex: 1;
+}
+.toolbar-break {
+  flex-basis: 100%;
 }
 .play-list {
   flex: 1;
@@ -411,6 +479,7 @@ p {
   background: var(--field);
 }
 .play-row-text {
+  flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -996,7 +1065,7 @@ kbd {
   }
   .play-library {
     min-height: 0;
-    height: 290px;
+    height: 540px;
     max-height: none;
   }
   .play-list {

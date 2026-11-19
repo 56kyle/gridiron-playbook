@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowR
 import * as engine from "./engine";
 import type { EditCommand, Formation, NodeSelection, Play, Point, ShareKind } from "./types";
 import { Workspace } from "./workspace";
+import { inFolder, visiblePlays } from "./folders";
 import { openWorkspace, type WorkspaceSession } from "./storage";
 import { prepareInstall, prepareRestore, GameFileError, type PreparedGameChange } from "./gameFiles";
 import { hasGameDirectoryAccess, readSavedGameDirectory, supportsGameFiles } from "./gameDirectory";
@@ -34,7 +35,8 @@ const fileInput = ref<HTMLInputElement>();
 const field = ref<InstanceType<typeof PlayField>>();
 const newPlay = ref<{ duplicate: boolean; name: string; formation: string } | null>(null);
 const transfer = ref<{ mode: "copy" | "move" | "merge"; destination: string } | null>(null);
-const share = ref<{ document: string; indices: number[]; kind: ShareKind; name: string } | null>(null);
+const share = ref<{ document: string; indices: number[]; kind: ShareKind; name: string; folder?: string } | null>(null);
+const folderDialog = ref<{ mode: "create" | "rename" | "assign"; original: string; path: string } | null>(null);
 const importLink = ref<string | null>(null);
 interface IncomingShare {
   id: string;
@@ -42,6 +44,8 @@ interface IncomingShare {
   plays: Play[];
   kind: ShareKind;
   name: string;
+  folder: string;
+  folders: string[];
 }
 const incomingQueue = ref<IncomingShare[]>([]);
 const incoming = computed((): IncomingShare | null => incomingQueue.value[0] ?? null);
@@ -133,16 +137,87 @@ async function submitPlay(): Promise<void> {
     await workspace.edit(
       form.duplicate
         ? { type: "duplicate_play", play_index: active.value!.selection[0]!, play_name: form.name }
-        : { type: "create_play", formation_name: form.formation, play_name: form.name },
+        : {
+            type: "create_play",
+            formation_name: form.formation,
+            play_name: form.name,
+            folder: active.value!.folder ?? "",
+          },
       [0]
     );
     active.value!.selectedRoute = null;
     active.value!.draft = null;
     newPlay.value = null;
+    workspace.reveal([0], active.value!.folder);
   });
 }
 async function edit(command: EditCommand): Promise<void> {
   await run(() => workspace.edit(command));
+}
+async function folderAction(action: "create" | "rename" | "delete" | "assign" | "share"): Promise<void> {
+  const tab = active.value;
+  if (!tab) return;
+  const path = tab.folder ?? "";
+  if (action === "share") {
+    showShare("folder");
+    return;
+  }
+  if (action === "delete") {
+    const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+    if (
+      await confirm(
+        "Delete folder",
+        `Remove ${path} and its subfolders? Their plays will move to ${parent || "Unfiled"}.`,
+        "Delete folder"
+      )
+    )
+      await edit({ type: "delete_folder", folder: path });
+    return;
+  }
+  folderDialog.value = {
+    mode: action,
+    original: path,
+    path: action === "create" ? `${path ? `${path}/` : ""}New folder` : path,
+  };
+}
+async function submitFolder(): Promise<void> {
+  const form = folderDialog.value;
+  const tab = active.value;
+  if (!form || !tab) return;
+  await run(async () => {
+    const path = form.path;
+    const selection = [...tab.selection];
+    await workspace.edit(
+      form.mode === "assign"
+        ? { type: "assign_folder", indices: selection, folder: path }
+        : form.mode === "rename"
+        ? { type: "rename_folder", folder: form.original, new_folder: path }
+        : { type: "create_folder", folder: path }
+    );
+    if (form.mode === "assign") workspace.reveal(selection, path);
+    else workspace.filter(path, false, "");
+    folderDialog.value = null;
+  });
+}
+async function dropFolder(event: DragEvent, folder: string): Promise<void> {
+  const source = dragged.value;
+  const target = active.value;
+  dragged.value = null;
+  if (!source || !target) return;
+  event.preventDefault();
+  await run(async () => {
+    const sourceTab = workspace.tabs.find((tab) => tab.id === source.source);
+    if (!sourceTab || sourceTab.document !== source.document)
+      throw new Error("The dragged plays have changed. Drag them again.");
+    await workspace.transfer(
+      source.source,
+      target.id,
+      source.indices,
+      0,
+      event.ctrlKey || event.metaKey ? "copy" : "move",
+      folder
+    );
+  });
 }
 function playEdit(type: "rename_play" | "change_formation" | "flip_play" | "clear_routes", value?: string): void {
   if (!active.value || !play.value) return;
@@ -253,7 +328,13 @@ async function submitTransfer(): Promise<void> {
 async function reorder(direction: -1 | 1): Promise<void> {
   const tab = active.value;
   if (!tab?.selection.length) return;
-  const insertion = direction === -1 ? tab.selection[0]! - 1 : tab.selection.at(-1)! + 2;
+  const visible = visiblePlays(tab.view.plays, tab.folder, tab.bestOnly, tab.search);
+  const neighbor =
+    direction === -1
+      ? visible.filter((index) => index < tab.selection[0]!).at(-1)
+      : visible.find((index) => index > tab.selection.at(-1)!);
+  if (neighbor === undefined) return;
+  const insertion = direction === -1 ? neighbor : neighbor + 1;
   await run(() => workspace.transfer(tab.id, tab.id, tab.selection, insertion, "move"));
 }
 function beginDrag(event: DragEvent, index: number): void {
@@ -290,7 +371,8 @@ async function drop(event: DragEvent, target: string, insertion: number): Promis
       target,
       source.indices,
       insertion,
-      event.ctrlKey || event.metaKey ? "copy" : "move"
+      event.ctrlKey || event.metaKey ? "copy" : "move",
+      source.source === target ? undefined : workspace.tabs.find((tab) => tab.id === target)?.folder ?? undefined
     )
   );
 }
@@ -309,7 +391,15 @@ function tabKey(event: KeyboardEvent, index: number): void {
 
 async function preview(bytes: Uint8Array, name = "Shared playbook"): Promise<void> {
   const snapshot = await engine.inspectShare(bytes);
-  incomingQueue.value.push({ id: crypto.randomUUID(), bytes, kind: snapshot.kind, plays: snapshot.plays, name });
+  incomingQueue.value.push({
+    id: crypto.randomUUID(),
+    bytes,
+    kind: snapshot.kind,
+    plays: snapshot.plays,
+    name,
+    folder: snapshot.folder,
+    folders: snapshot.folders,
+  });
 }
 function removeIncoming(id: string): void {
   incomingQueue.value = incomingQueue.value.filter((value) => value.id !== id);
@@ -350,11 +440,22 @@ async function importIncoming(): Promise<void> {
   await run(async () => {
     const target = active.value;
     const result = await engine.importShare(target?.document ?? (await engine.newDocument()), value.bytes);
-    if (result.kind === "play" && target) await workspace.replace(target.id, result.document, [0]);
-    else
+    if (result.kind !== "playbook" && target) {
+      await workspace.replace(target.id, result.document);
+      workspace.reveal(
+        value.plays.map((_, index) => index),
+        result.kind === "folder" ? value.folder : null
+      );
+    } else
       await workspace.open(
         result.document,
-        `${fileStem(result.kind === "play" ? value.plays[0]?.play_name ?? value.name : value.name)}.sav`
+        `${fileStem(
+          result.kind === "play"
+            ? value.plays[0]?.play_name ?? value.name
+            : result.kind === "folder"
+            ? value.folder.split("/").at(-1)!
+            : value.name
+        )}.sav`
       );
     removeIncoming(value.id);
     if (location.hash.startsWith("#v1/")) history.replaceState(null, "", location.pathname + location.search);
@@ -363,11 +464,19 @@ async function importIncoming(): Promise<void> {
 function showShare(kind: ShareKind): void {
   const tab = active.value;
   if (!tab) return;
+  if (kind === "folder" && !tab.folder) return;
   share.value = {
     document: tab.document,
-    indices: kind === "play" ? [tab.selection[0]!] : tab.view.plays.map((_, index) => index),
+    indices:
+      kind === "play"
+        ? [tab.selection[0]!]
+        : tab.view.plays.flatMap((entry, index) =>
+            kind !== "folder" || inFolder(tab.folder!, entry.folder) ? [index] : []
+          ),
     kind,
-    name: kind === "play" ? play.value?.play_name ?? "play" : tab.name,
+    name:
+      kind === "play" ? play.value?.play_name ?? "play" : kind === "folder" ? tab.folder!.split("/").at(-1)! : tab.name,
+    folder: kind === "folder" ? tab.folder! : undefined,
   };
 }
 async function download(): Promise<void> {
@@ -611,7 +720,16 @@ onBeforeUnmount(() => {
         :busy="busy || !!active.draft"
         :can-transfer="workspace.tabs.length > 1"
         @select="selectPlay"
-        @search="active && (active.search = $event)"
+        @search="workspace.filter(active.folder, active.bestOnly, $event)"
+        @folder="workspace.filter($event, active.bestOnly, active.search)"
+        @best-filter="workspace.filter(active.folder, !active.bestOnly, active.search)"
+        @best="(index, value) => edit({ type: 'set_best_play', play_index: index, is_best: value })"
+        @folder-action="folderAction"
+        @select-visible="
+          active.selection = $event;
+          active.selectedRoute = null;
+        "
+        @drop-folder="dropFolder"
         @create="openNewPlay()"
         @duplicate="openNewPlay(true)"
         @delete="edit({ type: 'delete_plays', indices: [...active.selection] })"
@@ -643,7 +761,9 @@ onBeforeUnmount(() => {
         />
         <div v-else class="empty-state">
           <span class="empty-field-mark">＋</span
-          ><button class="primary" :disabled="busy" @click="openNewPlay()">Create your first play</button>
+          ><button class="primary" :disabled="busy" @click="openNewPlay()">
+            {{ active.view.plays.length ? "Create a play here" : "Create your first play" }}
+          </button>
         </div>
       </section>
       <PlayInspector
@@ -654,6 +774,9 @@ onBeforeUnmount(() => {
         :selected="active.selectedRoute"
         :drawing="!!active.draft"
         :busy="busy"
+        :folders="active.view.folders"
+        @folder="edit({ type: 'assign_folder', indices: [active.selection[0]!], folder: $event })"
+        @best="edit({ type: 'set_best_play', play_index: active.selection[0]!, is_best: $event })"
         @rename="playEdit('rename_play', $event)"
         @formation="playEdit('change_formation', $event)"
         @select="field?.selectRoute($event)"
@@ -722,6 +845,32 @@ onBeforeUnmount(() => {
         </footer>
       </form></DialogFrame
     >
+    <DialogFrame
+      v-if="folderDialog"
+      :title="
+        folderDialog.mode === 'assign'
+          ? 'Move to folder'
+          : folderDialog.mode === 'rename'
+          ? 'Rename folder'
+          : 'New folder'
+      "
+      @close="folderDialog = null"
+    >
+      <form @submit.prevent="submitFolder">
+        <label class="control-label" for="folder-path">Folder</label>
+        <select v-if="folderDialog.mode === 'assign'" id="folder-path" v-model="folderDialog.path">
+          <option value="">Unfiled</option>
+          <option v-for="path in active?.view.folders" :key="path" :value="path">{{ path }}</option>
+        </select>
+        <input v-else id="folder-path" v-model="folderDialog.path" required maxlength="1024" autofocus />
+        <footer class="dialog-actions">
+          <button type="button" @click="folderDialog = null">Cancel</button
+          ><button class="primary" :disabled="busy">
+            {{ folderDialog.mode === "assign" ? "Move" : folderDialog.mode === "rename" ? "Rename" : "Create" }}
+          </button>
+        </footer>
+      </form>
+    </DialogFrame>
     <ShareDialog v-if="share" v-bind="share" @close="share = null" />
     <DialogFrame v-if="importLink !== null" title="Import link" @close="importLink = null"
       ><form @submit.prevent="previewLink">
@@ -738,6 +887,8 @@ onBeforeUnmount(() => {
       :key="incoming.id"
       :plays="incoming.plays"
       :kind="incoming.kind"
+      :folder="incoming.folder"
+      :folders="incoming.folders"
       :formations="formations"
       :busy="busy"
       @close="dismissIncoming(incoming!.id)"

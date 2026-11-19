@@ -1,4 +1,5 @@
 import * as engine from "./engine";
+import { visiblePlays } from "./folders";
 import type { DocumentView, EditCommand, Play, Point } from "./types";
 
 export interface Draft {
@@ -15,6 +16,8 @@ export interface PlaybookTab {
   selectedRoute: number | null;
   draft: Draft | null;
   search: string;
+  folder: string | null;
+  bestOnly: boolean;
 }
 interface SavedTab extends Omit<PlaybookTab, "view"> {}
 interface SavedWorkspace {
@@ -53,6 +56,8 @@ function savedTab(tab: PlaybookTab): SavedTab {
     selectedRoute: tab.selectedRoute,
     draft: tab.draft ? { slot: tab.draft.slot, points: tab.draft.points.map((point) => ({ ...point })) } : null,
     search: tab.search,
+    folder: tab.folder,
+    bestOnly: tab.bestOnly,
   };
 }
 
@@ -79,6 +84,8 @@ function saved(value: unknown): value is SavedTab {
     typeof value.document === "string" &&
     typeof value.savedDocument === "string" &&
     typeof value.search === "string" &&
+    (value.folder === undefined || value.folder === null || typeof value.folder === "string") &&
+    (value.bestOnly === undefined || typeof value.bestOnly === "boolean") &&
     Array.isArray(value.selection) &&
     value.selection.every((index) => Number.isSafeInteger(index) && index >= 0) &&
     (value.selectedRoute === null || (Number.isSafeInteger(value.selectedRoute) && Number(value.selectedRoute) >= 0)) &&
@@ -125,6 +132,8 @@ export class Workspace {
       selectedRoute: null,
       draft: null,
       search: "",
+      folder: null,
+      bestOnly: false,
     };
     this.tabs.push(tab);
     this.activeId = tab.id;
@@ -148,9 +157,8 @@ export class Workspace {
     if (!tab || !tab.view.plays[index]) return;
     if (extend && tab.selection.length) {
       const anchor = tab.selection[0]!;
-      tab.selection = Array.from(
-        { length: Math.abs(index - anchor) + 1 },
-        (_, offset) => Math.min(index, anchor) + offset
+      tab.selection = visiblePlays(tab.view.plays, tab.folder, tab.bestOnly, tab.search).filter(
+        (value) => value >= Math.min(index, anchor) && value <= Math.max(index, anchor)
       );
     } else if (toggle) {
       tab.selection = tab.selection.includes(index)
@@ -161,6 +169,25 @@ export class Workspace {
     }
     tab.selectedRoute = null;
     tab.draft = null;
+  }
+
+  filter(folder: string | null, bestOnly: boolean, search: string): void {
+    const tab = this.active;
+    if (!tab) return;
+    this.requireFinishedDraft(tab);
+    tab.folder = folder;
+    tab.bestOnly = bestOnly;
+    tab.search = search;
+    tab.selectedRoute = null;
+    this.normalize(tab);
+  }
+
+  reveal(indices: number[], folder: string | null): void {
+    const tab = this.active;
+    if (!tab) return;
+    this.filter(folder, false, "");
+    tab.selection = [...indices];
+    this.normalize(tab);
   }
 
   async edit(command: EditCommand, selection?: number[]): Promise<void> {
@@ -186,7 +213,8 @@ export class Workspace {
     targetId: string,
     indices: number[],
     insertion: number,
-    mode: "copy" | "move"
+    mode: "copy" | "move",
+    folder?: string
   ): Promise<void> {
     const source = this.tabs.find((tab) => tab.id === sourceId);
     const target = this.tabs.find((tab) => tab.id === targetId);
@@ -195,15 +223,27 @@ export class Workspace {
     this.requireFinishedDraft(target);
     const ordered = [...indices].sort((a, b) => a - b);
     if (source === target) {
-      const document =
+      let document =
         mode === "copy"
           ? (await this.api.transferPlays(source.document, source.document, ordered, insertion, "copy")).target
           : await this.api.applyEdit(source.document, { type: "reorder_plays", indices: ordered, insertion });
-      await this.commit([{ tab: source, document }]);
       const start = mode === "copy" ? insertion : insertion - ordered.filter((index) => index < insertion).length;
+      if (folder !== undefined)
+        document = await this.api.applyEdit(document, {
+          type: "assign_folder",
+          indices: ordered.map((_, index) => start + index),
+          folder,
+        });
+      await this.commit([{ tab: source, document }]);
       target.selection = ordered.map((_, index) => start + index);
     } else {
       const result = await this.api.transferPlays(source.document, target.document, ordered, insertion, mode);
+      if (folder !== undefined)
+        result.target = await this.api.applyEdit(result.target, {
+          type: "assign_folder",
+          indices: ordered.map((_, index) => insertion + index),
+          folder,
+        });
       await this.commit([
         { tab: source, document: result.source },
         { tab: target, document: result.target },
@@ -213,6 +253,11 @@ export class Workspace {
     this.activeId = target.id;
     target.selectedRoute = null;
     target.draft = null;
+    if (folder !== undefined || source !== target) {
+      target.folder = folder ?? null;
+      target.bestOnly = false;
+      target.search = "";
+    }
   }
 
   private async commit(updates: { tab: PlaybookTab; document: string }[]): Promise<void> {
@@ -232,8 +277,16 @@ export class Workspace {
   }
 
   private normalize(tab: PlaybookTab): void {
-    tab.selection = tab.selection.filter((index) => index >= 0 && index < tab.view.plays.length);
-    if (!tab.selection.length && tab.view.plays.length) tab.selection = [0];
+    if (tab.folder && !tab.view.folders.includes(tab.folder)) tab.folder = null;
+    let visible = visiblePlays(tab.view.plays, tab.folder, tab.bestOnly, tab.search);
+    if (tab.draft && tab.view.plays[tab.selection[0] ?? -1] && !visible.includes(tab.selection[0]!)) {
+      tab.folder = null;
+      tab.bestOnly = false;
+      tab.search = "";
+      visible = visiblePlays(tab.view.plays, null, false, "");
+    }
+    tab.selection = tab.selection.filter((index) => visible.includes(index));
+    if (!tab.selection.length && visible.length) tab.selection = [visible[0]!];
     const play = tab.view.plays[tab.selection[0] ?? -1];
     if (tab.selectedRoute !== null && !play?.routes[tab.selectedRoute]) tab.selectedRoute = null;
   }
@@ -307,7 +360,12 @@ export class Workspace {
         return this.api.inspectDocument(tab.document);
       })
     );
-    this.tabs = tabs.map((tab, index) => ({ ...tab, view: views[index]! }));
+    this.tabs = tabs.map((tab, index) => ({
+      ...tab,
+      folder: tab.folder ?? null,
+      bestOnly: tab.bestOnly ?? false,
+      view: views[index]!,
+    }));
     this.activeId = value.activeId;
     this.tabs.forEach((tab) => this.normalize(tab));
     this.past = [];

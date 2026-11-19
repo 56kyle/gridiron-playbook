@@ -62,6 +62,20 @@ for precision options, size limits, and compatibility.
 
 ## Working copies and game saves
 
+Use folders to organize plays, including nested and empty folders. Drag selected
+plays onto a folder, or use **Folder…** to move them. **New play** uses the current
+folder. Stars mark the game's best-play flag; **Best plays** filters the list.
+Folder navigation and search work together, and Shift-click selects only visible
+plays. Renaming a folder updates its subfolders. Deleting a folder keeps its plays
+in the parent folder, or **Unfiled** at the top level. These edits support Undo.
+
+**Share folder** includes the folder and its descendants. Importing it adds the
+plays to the current book and keeps their paths and best-play flags. Matching
+folder names merge without replacing existing plays. **Share playbook** includes
+all plays and empty folders and opens as a separate tab for the recipient.
+Older saves and Quickshare links remain supported. New links with folder or
+best-play metadata require the updated editor or standalone viewer.
+
 Select a route on the field or in the route list, then press **Delete** to remove
 it. Drag across empty field space to select nodes. Drag any selected node to move
 the group, or press **Delete** to remove the selected nodes. **Shift-drag** adds
@@ -69,7 +83,7 @@ nodes to the selection; **Shift-click** or **Ctrl/⌘-click** toggles a node.
 **Escape** cancels a drag or clears the selection. Each group move or deletion
 is one **Undo** step. Deleting every node in a route removes that route.
 
-Opening a file creates an editor working copy. Tabs, unsaved changes, selections,
+Opening a file creates an editor working copy. Tabs, unsaved changes, folder filters, selections,
 and unfinished routes are stored in this browser's IndexedDB database. Refresh
 restores the current window; a new window gets an independent copy of the most
 recent workspace. Undo history starts fresh after recovery.

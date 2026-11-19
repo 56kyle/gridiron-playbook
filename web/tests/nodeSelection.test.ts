@@ -6,6 +6,8 @@ import type { Play } from "../src/types";
 
 test("box selection includes boundary nodes across routes in either drag direction", () => {
   const play: Play = {
+    folder: "",
+    is_best: false,
     formation_name: "Unknown",
     play_name: "Box",
     routes: [

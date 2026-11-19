@@ -1,11 +1,15 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { encodeShare } from "../engine";
+import { encodeShare, encodeFolderShare } from "../engine";
 import type { ShareKind, SharePrecision } from "../types";
 import { downloadBytes, fileStem, message, shareUrl } from "../files";
 import DialogFrame from "./DialogFrame.vue";
 
-const props = defineProps<{ document: string; indices: number[]; kind: ShareKind; name: string }>();
+const props = defineProps<{ document: string; indices: number[]; kind: ShareKind; name: string; folder?: string }>();
+const encode = (precision: SharePrecision): Promise<Uint8Array> =>
+  props.kind === "folder"
+    ? encodeFolderShare(props.document, props.folder!, precision)
+    : encodeShare(props.document, props.indices, props.kind, precision);
 const emit = defineEmits<{ close: [] }>();
 const precision = ref<SharePrecision>("exact");
 const data = ref<Uint8Array>();
@@ -33,7 +37,7 @@ watch(
     link.value = "";
     warning.value = false;
     try {
-      const bytes = await encodeShare(props.document, props.indices, props.kind, precision.value);
+      const bytes = await encode(precision.value);
       if (current !== generation) return;
       data.value = bytes;
       link.value = shareUrl(bytes);
@@ -64,17 +68,17 @@ function download(): void {
 }
 async function exact(): Promise<void> {
   try {
-    downloadBytes(
-      await encodeShare(props.document, props.indices, props.kind, "exact"),
-      `${fileStem(props.name)}-exact.gridironshare`
-    );
+    downloadBytes(await encode("exact"), `${fileStem(props.name)}-exact.gridironshare`);
   } catch (cause) {
     error.value = message(cause);
   }
 }
 </script>
 <template>
-  <DialogFrame :title="kind === 'play' ? 'Share play' : 'Share playbook'" @close="emit('close')">
+  <DialogFrame
+    :title="kind === 'play' ? 'Share play' : kind === 'folder' ? 'Share folder' : 'Share playbook'"
+    @close="emit('close')"
+  >
     <fieldset class="precision-options">
       <legend>Precision</legend>
       <label><input v-model="precision" type="radio" value="exact" />Exact</label>

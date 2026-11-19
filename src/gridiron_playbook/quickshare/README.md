@@ -7,8 +7,10 @@ requests the page. Anyone with the complete link or file can read and forward it
 
 ## Share and import
 
-Choose **Share play** or **Share playbook** and select a precision. The displayed
-character count includes the entire URL, including the site's address.
+Choose **Share play**, **Share folder**, or **Share playbook** and select a
+precision. The displayed character count includes the entire URL, including the
+site's address. A folder share includes its subfolders and their plays, including
+empty folders. Folder paths and best-play marks are preserved at every precision.
 
 | Precision | Effect on coordinates                                      |
 | --------- | ---------------------------------------------------------- |
@@ -30,7 +32,8 @@ Links up to 2,000 characters copy directly. Longer links require confirmation:
 The counts apply to the link alone. For large books, send the share file.
 
 An incoming link opens a preview before changing the workspace. Importing an
-individual play adds it to the top of the active book. Importing a whole playbook
+individual play or folder adds its plays to the top of the active book. Matching
+folder paths are combined without replacing existing plays. Importing a whole playbook
 opens another tab. Without an active book, the editor uses its blank save
 template. Imported books retain the destination template's Unreal save metadata.
 
@@ -72,12 +75,13 @@ the primary application and its viewer are built with `npm run build`.
 
 ## Format compatibility and limits
 
-Both binary versions 1 and 2 remain readable. New links and files use version 2
-with block compression. Both versions use `#v1/` in URLs and `.gridironshare` for
-files. Exact mode preserves values supplied to the encoder; it cannot recover
-precision already removed by a sender.
+Binary versions 1, 2, and 3 remain readable. Shares with folders or best-play marks
+use version 3, which stores repeated folder paths once and retains block
+compression. Shares without this metadata continue to use version 2. All versions
+use `#v1/` in URLs and `.gridironshare` for files. Exact mode preserves values
+supplied to the encoder; it cannot recover precision already removed by a sender.
 
-The format allows up to 2,000 plays, 256 routes per play, 16,384 waypoints per
+The format allows up to 2,000 plays, 2,000 folders, 256 routes per play, 16,384 waypoints per
 play, and 200,000 waypoints in total after block expansion. Compressed and
 inflated payloads are each limited to 16 MiB. Save imports and exports have a
 64 MiB limit. These are format limits, not a guarantee that a large book fits in

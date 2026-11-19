@@ -3,6 +3,7 @@ import { computed } from "vue";
 import type { Formation } from "../types";
 import type { PlaybookTab } from "../workspace";
 import PlayThumbnail from "./PlayThumbnail.vue";
+import { folderTree, inFolder, visiblePlays } from "../folders";
 
 const props = defineProps<{ tab: PlaybookTab; formations: Formation[]; busy: boolean; canTransfer: boolean }>();
 const emit = defineEmits<{
@@ -14,16 +15,23 @@ const emit = defineEmits<{
   transfer: [mode: "copy" | "move" | "merge"];
   reorder: [direction: -1 | 1];
   share: [];
+  folder: [path: string | null];
+  bestFilter: [];
+  best: [index: number, value: boolean];
+  folderAction: [action: "create" | "rename" | "delete" | "assign" | "share"];
+  selectVisible: [indices: number[]];
+  dropFolder: [event: DragEvent, folder: string];
   drag: [event: DragEvent, index: number];
   drop: [event: DragEvent, index: number];
 }>();
 const visible = computed(() =>
-  props.tab.view.plays
-    .map((play, index) => ({ play, index }))
-    .filter(({ play }) =>
-      `${play.play_name} ${play.formation_name}`.toLowerCase().includes(props.tab.search.toLowerCase())
-    )
+  visiblePlays(props.tab.view.plays, props.tab.folder, props.tab.bestOnly, props.tab.search).map((index) => ({
+    play: props.tab.view.plays[index]!,
+    index,
+  }))
 );
+const tree = computed(() => folderTree(props.tab.view.folders));
+const count = (path: string): number => props.tab.view.plays.filter((play) => inFolder(path, play.folder)).length;
 const marker = computed(() => (props.tab.selection.length === 1 ? props.tab.selection[0] : null));
 function formation(name: string): Formation | undefined {
   return props.formations.find((value) => value.name === name);
@@ -44,15 +52,69 @@ function rowDrop(event: DragEvent, index: number): void {
       </h2>
       <button class="primary" :disabled="busy" @click="emit('create')">New play</button>
     </header>
+    <div class="folder-heading">
+      <button
+        :aria-pressed="tab.bestOnly"
+        :class="{ 'best-mark': tab.bestOnly }"
+        :disabled="busy"
+        @click="emit('bestFilter')"
+      >
+        ★ Best plays
+      </button>
+      <button :disabled="busy" @click="emit('folderAction', 'create')">New folder</button>
+    </div>
+    <nav class="folder-list" aria-label="Play folders">
+      <button :aria-current="tab.folder === null ? 'true' : undefined" :disabled="busy" @click="emit('folder', null)">
+        <span>All plays</span><span>{{ tab.view.plays.length }}</span>
+      </button>
+      <button
+        :aria-current="tab.folder === '' ? 'true' : undefined"
+        :disabled="busy"
+        @click="emit('folder', '')"
+        @dragover.prevent
+        @drop.prevent.stop="emit('dropFolder', $event, '')"
+      >
+        <span>Unfiled</span><span>{{ count("") }}</span>
+      </button>
+      <button
+        v-for="entry in tree"
+        :key="entry.path"
+        :aria-label="`Folder ${entry.path}`"
+        :title="entry.path"
+        :aria-current="tab.folder === entry.path ? 'true' : undefined"
+        :style="{ paddingLeft: `${12 + entry.depth * 16}px` }"
+        :disabled="busy"
+        @click="emit('folder', entry.path)"
+        @dragover.prevent
+        @drop.prevent.stop="emit('dropFolder', $event, entry.path)"
+      >
+        <span>▱ {{ entry.name }}</span
+        ><span>{{ count(entry.path) }}</span>
+      </button>
+    </nav>
+    <div v-if="tab.folder" class="folder-actions" role="toolbar" aria-label="Folder actions">
+      <button :disabled="busy" @click="emit('folderAction', 'rename')">Rename</button>
+      <button :disabled="busy" @click="emit('folderAction', 'delete')">Delete folder</button>
+      <button :disabled="busy" @click="emit('folderAction', 'share')">Share folder</button>
+    </div>
     <input
       class="play-search"
       type="search"
       aria-label="Search plays"
       placeholder="Search plays"
+      :disabled="busy"
       :value="tab.search"
       @input="emit('search', ($event.target as HTMLInputElement).value)"
     />
     <div class="selection-actions" role="toolbar" aria-label="Play actions">
+      <input
+        type="checkbox"
+        aria-label="Select visible plays"
+        title="Select visible plays"
+        :disabled="busy || !visible.length"
+        :checked="!!visible.length && visible.every(({ index }) => tab.selection.includes(index))"
+        @change="emit('selectVisible', ($event.target as HTMLInputElement).checked ? visible.map(({ index }) => index) : [])"
+      />
       <button
         class="icon-button"
         aria-label="Duplicate play"
@@ -75,7 +137,7 @@ function rowDrop(event: DragEvent, index: number): void {
         class="icon-button"
         aria-label="Move up"
         title="Move up"
-        :disabled="busy || !tab.selection.length || tab.selection[0] === 0"
+        :disabled="busy || !tab.selection.length || !visible.some(({ index }) => index < tab.selection[0]!)"
         @click="emit('reorder', -1)"
       >
         ↑
@@ -84,12 +146,13 @@ function rowDrop(event: DragEvent, index: number): void {
         class="icon-button"
         aria-label="Move down"
         title="Move down"
-        :disabled="busy || !tab.selection.length || tab.selection.at(-1) === tab.view.plays.length - 1"
+        :disabled="busy || !tab.selection.length || !visible.some(({ index }) => index > tab.selection.at(-1)!)"
         @click="emit('reorder', 1)"
       >
         ↓
       </button>
-      <span class="toolbar-spacer" />
+      <span class="toolbar-break" />
+      <button :disabled="busy || !tab.selection.length" @click="emit('folderAction', 'assign')">Folder…</button>
       <button :disabled="busy || !canTransfer || !tab.selection.length" @click="emit('transfer', 'copy')">
         Copy to…
       </button>
@@ -135,11 +198,25 @@ function rowDrop(event: DragEvent, index: number): void {
           ><strong data-testid="play-name">{{ play.play_name || "Untitled play" }}</strong
           ><span>{{ play.formation_name }}</span></span
         >
+        <button
+          class="icon-button best-toggle"
+          :class="{ 'best-mark': play.is_best }"
+          :aria-label="`${play.is_best ? 'Unmark' : 'Mark'} ${play.play_name} as best play`"
+          :aria-pressed="play.is_best"
+          :disabled="busy"
+          @click.stop="emit('best', index, !play.is_best)"
+          @keydown.stop
+        >
+          {{ play.is_best ? "★" : "☆" }}
+        </button>
       </div>
       <div v-if="!visible.length" class="empty-list">{{ tab.search ? "No matching plays" : "No plays yet" }}</div>
     </div>
     <footer class="library-footer">
-      <button :disabled="busy || !canTransfer || !tab.view.plays.length" @click="emit('transfer', 'merge')">
+      <button
+        :disabled="busy || !canTransfer || (!tab.view.plays.length && !tab.view.folders.length)"
+        @click="emit('transfer', 'merge')"
+      >
         Merge into…</button
       ><button :disabled="busy || !tab.view.plays.length" @click="emit('share')">Share playbook</button>
     </footer>

@@ -9,6 +9,7 @@ const props = defineProps<{
   selected: number | null;
   drawing: boolean;
   busy: boolean;
+  folders: string[];
 }>();
 const emit = defineEmits<{
   rename: [name: string];
@@ -19,6 +20,8 @@ const emit = defineEmits<{
   flip: [];
   clear: [];
   share: [];
+  folder: [path: string];
+  best: [value: boolean];
 }>();
 const slot = ref(5);
 const customSlot = ref(7);
@@ -47,6 +50,25 @@ const customSlot = ref(7);
       </option>
       <option v-for="value in formations" :key="value.name" :value="value.name">{{ value.name }}</option>
     </select>
+    <div class="play-organization">
+      <select
+        aria-label="Play folder"
+        :value="play.folder"
+        :disabled="busy || drawing"
+        @change="emit('folder', ($event.target as HTMLSelectElement).value)"
+      >
+        <option value="">Unfiled</option>
+        <option v-for="path in folders" :key="path" :value="path">{{ path }}</option>
+      </select>
+      <button
+        :aria-pressed="play.is_best"
+        :class="{ 'best-mark': play.is_best }"
+        :disabled="busy || drawing"
+        @click="emit('best', !play.is_best)"
+      >
+        {{ play.is_best ? "★" : "☆" }} Best play
+      </button>
+    </div>
     <div class="panel-heading route-heading">
       <h2>
         Routes <span>{{ play.routes.length }}</span>

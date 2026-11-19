@@ -6,6 +6,8 @@ import type { Formation, Play } from "../src/types";
 test("field projection fits routes and inverts screen coordinates", () => {
   const formation: Formation = { name: "Test", positions: [{ slot: 0, label: "QB", x: -600, y: 0 }] };
   const play: Play = {
+    folder: "",
+    is_best: false,
     formation_name: "Test",
     play_name: "Test",
     routes: [{ slot: 0, points: [{ x: 3000, y: -2000, z: 20 }] }],

@@ -127,5 +127,7 @@ export const encodeShare = (
   precision: SharePrecision
 ): Promise<Uint8Array> => bytes("encode_share", document, JSON.stringify(indices), kind, precision);
 export const inspectShare = (data: Uint8Array): Promise<ShareView> => view("inspect_share", data);
+export const encodeFolderShare = (document: string, folder: string, precision: SharePrecision): Promise<Uint8Array> =>
+  bytes("encode_folder_share", document, folder, precision);
 export const importShare = (template: string, data: Uint8Array): Promise<ImportedShare> =>
   view("import_share", template, data);
