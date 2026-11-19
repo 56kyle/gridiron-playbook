@@ -1,8 +1,11 @@
 """Module containing playbook documents and codecs for the gridiron_playbook package."""
 
 from pydantic import Field
+from pydantic import field_validator
 
-from gridiron_playbook._native import json_to_sav
+from gridiron_playbook._native import encode_save
+from gridiron_playbook.folder import MAX_FOLDERS
+from gridiron_playbook.folder import validate_folder_path
 from gridiron_playbook.play import GridironLastDrawnPlay
 from gridiron_playbook.play import GridironPlay
 from gridiron_playbook.property_schema import GridironSchemaRegistry
@@ -15,9 +18,17 @@ class GridironPlaybookProperties(GridironModel):
     """The plays and drawing state stored in the save root."""
 
     custom_plays: tuple[GridironPlay, ...] = Field(alias="CustomPlays_0")
+    folders: tuple[str, ...] = Field(default=(), alias="Folders_0", max_length=MAX_FOLDERS)
     last_formation: str = Field(alias="LastFormation_0")
     last_was_drawn: bool = Field(alias="bLastWasDrawn_0")
     last_drawn_play: GridironLastDrawnPlay = Field(alias="LastDrawnPlay_0")
+
+    @field_validator("folders")
+    @classmethod
+    def _validate_folders(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        for path in value:
+            validate_folder_path(path)
+        return value
 
 
 class GridironSaveRoot(GridironModel):
@@ -50,7 +61,7 @@ def json_to_playbook(json_text: str) -> GridironPlaybook:
 def playbook_to_sav(playbook: GridironPlaybook) -> bytes:
     """Return the bytes for the provided playbook as a .sav file."""
     playbook_json: str = playbook_to_json(playbook=playbook)
-    return json_to_sav(json_text=playbook_json)
+    return encode_save(document=playbook_json)
 
 
 def playbook_to_json(playbook: GridironPlaybook) -> str:

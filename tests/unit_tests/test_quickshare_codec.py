@@ -91,7 +91,7 @@ def test_decode_share_with_version_one_exact_wire() -> None:
     "invalid",
     [
         b"not compressed",
-        compress(b"GQS\x03\x00"),
+        compress(b"GQS\x04\x00"),
         compress(b"GQS\x01\x00\x01\x01F\x01\x00\x01P\x01\x05\x00\xff\xff\x7f"),
         compress(b"GQS\x01\x00" + b"\x80" * 32),
     ],

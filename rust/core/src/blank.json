@@ -19,6 +19,14 @@
           "value": 76
         },
         {
+          "id": "0925477b-763d-4001-9d91-d6730b75b411",
+          "value": 1
+        },
+        {
+          "id": "4288211b-4548-16c6-1a76-67b2507a2a00",
+          "value": 1
+        },
+        {
           "id": "a7820cfb-20a7-4359-8c54-2c149623cf50",
           "value": 21
         },
@@ -349,6 +357,77 @@
         "data": {
           "Other": "BoolProperty"
         }
+      },
+      "CustomPlays.Folder": {
+        "data": {
+          "Other": "StrProperty"
+        }
+      },
+      "CustomPlays.bBestPlay": {
+        "data": {
+          "Other": "BoolProperty"
+        }
+      },
+      "Folders": {
+        "data": {
+          "Array": {
+            "Other": "StrProperty"
+          }
+        }
+      },
+      "LastDrawnPlay.Routes": {
+        "data": {
+          "Array": {
+            "Struct": {
+              "struct_type": {
+                "Struct": "GIDrawnRoute"
+              },
+              "id": "00000000-0000-0000-0000-000000000000"
+            }
+          }
+        }
+      },
+      "LastDrawnPlay.Routes.Points": {
+        "data": {
+          "Array": {
+            "Struct": {
+              "struct_type": {
+                "Struct": "Vector_NetQuantize10"
+              },
+              "id": "00000000-0000-0000-0000-000000000000"
+            }
+          }
+        }
+      },
+      "LastDrawnPlay.Routes.Points.X": {
+        "data": {
+          "Other": "DoubleProperty"
+        }
+      },
+      "LastDrawnPlay.Routes.Points.Y": {
+        "data": {
+          "Other": "DoubleProperty"
+        }
+      },
+      "LastDrawnPlay.Routes.Points.Z": {
+        "data": {
+          "Other": "DoubleProperty"
+        }
+      },
+      "LastDrawnPlay.Routes.Slot": {
+        "data": {
+          "Byte": null
+        }
+      },
+      "LastDrawnPlay.Folder": {
+        "data": {
+          "Other": "StrProperty"
+        }
+      },
+      "LastDrawnPlay.bBestPlay": {
+        "data": {
+          "Other": "BoolProperty"
+        }
       }
     }
   },
@@ -360,7 +439,8 @@
       "bLastWasDrawn_0": false,
       "LastDrawnPlay_0": {
         "FormationName_0": "Twins Right"
-      }
+      },
+      "Folders_0": []
     }
   },
   "extra": [0, 0, 0, 0]

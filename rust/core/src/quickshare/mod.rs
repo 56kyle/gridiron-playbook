@@ -19,6 +19,7 @@ const MAX_FIELD_COORDINATE: f64 = f64::MAX / (4 * MAX_POINTS_PER_PLAY) as f64;
 pub enum ShareKind {
     Play,
     Playbook,
+    Folder,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +46,10 @@ pub struct Snapshot {
     pub version: u8,
     pub kind: ShareKind,
     pub plays: Vec<Play>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub folder: String,
 }
 
 pub(super) fn invalid(message: impl Into<String>) -> Error {
@@ -64,18 +69,64 @@ pub(super) fn validate_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn folder_table(snapshot: &Snapshot) -> Result<Vec<String>> {
+    let mut folders = Vec::new();
+    for path in snapshot
+        .folders
+        .iter()
+        .chain(snapshot.plays.iter().map(|play| &play.folder))
+    {
+        crate::folder::include_under(&mut folders, path, &snapshot.folder)
+            .map_err(|error| invalid(error.message))?;
+    }
+    Ok(folders)
+}
+
 pub fn validate_snapshot(snapshot: &Snapshot) -> Result<()> {
     if snapshot.version != 1
-        || snapshot.plays.is_empty()
+        || (snapshot.plays.is_empty() && snapshot.kind != ShareKind::Folder)
         || snapshot.plays.len() > MAX_PLAYS
         || (snapshot.kind == ShareKind::Play && snapshot.plays.len() != 1)
     {
         return Err(invalid("Invalid Quickshare version or play count."));
     }
+    if snapshot.folders.len() > crate::folder::MAX_FOLDERS {
+        return Err(invalid("The Quickshare folder limit is 2,000."));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for path in &snapshot.folders {
+        crate::folder::validate_path(path).map_err(|error| invalid(error.message))?;
+        if !seen.insert(path) {
+            return Err(invalid("A folder appears more than once."));
+        }
+    }
+    if snapshot.kind == ShareKind::Folder {
+        if snapshot.folder.is_empty()
+            || !snapshot.folders.contains(&snapshot.folder)
+            || snapshot
+                .folders
+                .iter()
+                .any(|path| !crate::folder::contains(&snapshot.folder, path))
+            || snapshot
+                .plays
+                .iter()
+                .any(|play| !crate::folder::contains(&snapshot.folder, &play.folder))
+        {
+            return Err(invalid(
+                "A folder share must contain only its declared folder and descendants.",
+            ));
+        }
+    } else if !snapshot.folder.is_empty() {
+        return Err(invalid("Only a folder share can declare a root folder."));
+    }
+    folder_table(snapshot)?;
     let mut total = 0;
     for play in &snapshot.plays {
         validate_name(&play.play_name)?;
         validate_name(&play.formation_name)?;
+        if !play.folder.is_empty() {
+            crate::folder::validate_path(&play.folder).map_err(|error| invalid(error.message))?;
+        }
         if play.routes.len() > MAX_ROUTES_PER_PLAY {
             return Err(invalid("A play exceeds the Quickshare route limit."));
         }
@@ -132,7 +183,7 @@ pub fn encode_share(
     if selected.windows(2).any(|pair| pair[0] == pair[1]) {
         return Err(invalid("Select each play only once."));
     }
-    let plays = selected
+    let plays: Vec<Play> = selected
         .iter()
         .map(|&index| {
             available
@@ -141,11 +192,45 @@ pub fn encode_share(
                 .ok_or_else(|| invalid("A selected play is no longer available."))
         })
         .collect::<Result<Vec<_>>>()?;
+    let mut folders = if kind == ShareKind::Playbook {
+        crate::folder::folders(&raw)?
+    } else {
+        Vec::new()
+    };
+    for play in &plays {
+        crate::folder::include(&mut folders, &play.folder)?;
+    }
     encode_snapshot(
         &Snapshot {
             version: 1,
             kind,
             plays,
+            folders,
+            folder: String::new(),
+        },
+        Precision::parse(precision)?,
+    )
+}
+
+pub fn encode_folder_share(document: &str, folder: &str, precision: &str) -> Result<Vec<u8>> {
+    let raw = document::parse_document(document)?;
+    let all = crate::folder::folders(&raw)?;
+    crate::folder::require(&all, folder)?;
+    let folders = all
+        .into_iter()
+        .filter(|path| crate::folder::contains(folder, path))
+        .collect();
+    let plays = document::normalized_plays(&raw)?
+        .into_iter()
+        .filter(|play| crate::folder::contains(folder, &play.folder))
+        .collect();
+    encode_snapshot(
+        &Snapshot {
+            version: 1,
+            kind: ShareKind::Folder,
+            plays,
+            folders,
+            folder: folder.to_owned(),
         },
         Precision::parse(precision)?,
     )
@@ -160,10 +245,10 @@ pub fn inspect_share(data: &[u8]) -> Result<String> {
             "yards": crate::block::route_yards_without_blocks(route, crate::formation::start(&play.formation_name, route.slot)),
             "ends_with_block": crate::block::ends_with_block(&route.points),
         })).collect::<Vec<_>>();
-        json!({"formation_name": play.formation_name, "play_name": play.play_name, "routes": routes})
+        json!({"formation_name": play.formation_name, "play_name": play.play_name, "routes": routes,"folder":play.folder,"is_best":play.is_best})
     }).collect::<Vec<_>>();
     serde_json::to_string(
-        &json!({"version": snapshot.version, "kind": snapshot.kind, "plays": plays}),
+        &json!({"version": snapshot.version, "kind": snapshot.kind, "plays": plays,"folders":snapshot.folders,"folder":snapshot.folder}),
     )
     .map_err(|error| invalid(error.to_string()))
 }
@@ -176,10 +261,13 @@ pub fn import_share(template: &str, data: &[u8]) -> Result<String> {
         .iter()
         .map(document::play_to_raw)
         .collect::<Vec<_>>();
-    if snapshot.kind == ShareKind::Play {
+    if snapshot.kind != ShareKind::Playbook {
         imported.extend(document::plays(&target)?.iter().cloned());
+    } else {
+        crate::folder::replace(&mut target, &snapshot.folders);
     }
     document::replace_plays(&mut target, imported)?;
+    crate::folder::merge(&mut target, &snapshot.folders)?;
     let encoded = document::serialize_document(&target)?;
     serde_json::to_string(&json!({"kind": snapshot.kind, "document": encoded}))
         .map_err(|error| invalid(error.to_string()))

@@ -10,6 +10,10 @@ from pydantic import field_validator
 from pydantic import model_validator
 from typing_extensions import Self
 
+from gridiron_playbook.folder import MAX_FOLDERS
+from gridiron_playbook.folder import folder_contains
+from gridiron_playbook.folder import include_folder
+from gridiron_playbook.folder import validate_folder_path
 from gridiron_playbook.play import GridironPlay
 from gridiron_playbook.schema import GridironModel
 
@@ -61,8 +65,10 @@ class ShareSnapshot(GridironModel):
     """An ordered, immutable selection of plays independent of the sender's save."""
 
     version: Literal[1]
-    kind: Literal["play", "playbook"]
-    plays: tuple[GridironPlay, ...] = Field(min_length=1, max_length=MAX_PLAYS)
+    kind: Literal["play", "playbook", "folder"]
+    plays: tuple[GridironPlay, ...] = Field(max_length=MAX_PLAYS)
+    folders: tuple[str, ...] = Field(default=(), max_length=MAX_FOLDERS)
+    folder: str = ""
 
     @field_validator("version", mode="before")
     @classmethod
@@ -75,13 +81,39 @@ class ShareSnapshot(GridironModel):
     def _validate_selection(self) -> Self:
         if self.kind == "play" and len(self.plays) != 1:
             raise ValueError("A single-play share must contain exactly one play.")
+        if not self.plays and self.kind != "folder":
+            raise ValueError("A play or playbook share must contain at least one play.")
+        if len(set(self.folders)) != len(self.folders):
+            raise ValueError("A Quickshare folder table must not contain duplicates.")
+        for path in self.folders:
+            validate_folder_path(path)
+        if self.kind == "folder":
+            validate_folder_path(self.folder)
+            if self.folder not in self.folders:
+                raise ValueError("A folder share must declare its root folder.")
+            if any(not folder_contains(self.folder, path) for path in self.folders) or any(
+                not folder_contains(self.folder, play.folder) for play in self.plays
+            ):
+                raise ValueError("A folder share cannot contain plays or folders outside its root.")
+        elif self.folder:
+            raise ValueError("Only a folder share can declare a root folder.")
+        _ = self.folder_table()
         if sum(_point_count(play) for play in self.plays) > MAX_TOTAL_POINTS:
             raise ValueError("This playbook exceeds the Quickshare waypoint limit.")
         return self
 
+    def folder_table(self) -> tuple[str, ...]:
+        """Return declared folders and any parents needed by the selected plays."""
+        folders: list[str] = []
+        for path in self.folders:
+            include_folder(folders, path, self.folder)
+        for play in self.plays:
+            include_folder(folders, play.folder, self.folder)
+        return tuple(folders)
+
     def to_bytes(self) -> bytes:
         """Encode compact JSON for storage or transfer."""
-        data: bytes = self.model_dump_json(by_alias=False).encode("utf-8")
+        data: bytes = self.model_dump_json(by_alias=False, exclude_defaults=True).encode("utf-8")
         if len(data) > MAX_SNAPSHOT_BYTES:
             raise SnapshotTooLargeError("The Quickshare size limit is 16 MiB.")
         return data

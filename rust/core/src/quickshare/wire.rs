@@ -118,8 +118,20 @@ fn write_route(data: &mut Vec<u8>, route: &Route, precision: Precision, start: O
 }
 
 pub(super) fn encode(snapshot: &Snapshot, precision: Precision) -> Result<Vec<u8>> {
-    let mut data = b"GQS\x02".to_vec();
-    data.push(u8::from(snapshot.kind == ShareKind::Playbook));
+    let folders = super::folder_table(snapshot)?;
+    let metadata = snapshot.kind == ShareKind::Folder
+        || !folders.is_empty()
+        || snapshot.plays.iter().any(|play| play.is_best);
+    let mut data = if metadata {
+        b"GQS\x03".to_vec()
+    } else {
+        b"GQS\x02".to_vec()
+    };
+    data.push(match snapshot.kind {
+        ShareKind::Play => 0,
+        ShareKind::Playbook => 1,
+        ShareKind::Folder => 2,
+    });
     let mut formations: Vec<&str> = Vec::new();
     for play in &snapshot.plays {
         if !formations.contains(&play.formation_name.as_str()) {
@@ -130,6 +142,19 @@ pub(super) fn encode(snapshot: &Snapshot, precision: Precision) -> Result<Vec<u8
     for formation in &formations {
         text(&mut data, formation);
     }
+    if metadata {
+        uint(&mut data, folders.len());
+        for folder in &folders {
+            text(&mut data, folder);
+        }
+        uint(
+            &mut data,
+            folders
+                .iter()
+                .position(|path| path == &snapshot.folder)
+                .map_or(0, |index| index + 1),
+        );
+    }
     uint(&mut data, snapshot.plays.len());
     for play in &snapshot.plays {
         let formation_index = formations
@@ -138,6 +163,16 @@ pub(super) fn encode(snapshot: &Snapshot, precision: Precision) -> Result<Vec<u8
             .ok_or_else(|| invalid("The Quickshare formation table is incomplete."))?;
         uint(&mut data, formation_index);
         text(&mut data, &play.play_name);
+        if metadata {
+            uint(
+                &mut data,
+                folders
+                    .iter()
+                    .position(|path| path == &play.folder)
+                    .map_or(0, |index| index + 1),
+            );
+            data.push(u8::from(play.is_best));
+        }
         uint(&mut data, play.routes.len());
         for route in &play.routes {
             write_route(
@@ -340,7 +375,7 @@ impl<'a> Reader<'a> {
     fn route(&mut self, remaining: usize, version: u8) -> Result<Route> {
         let slot = self.byte()?;
         let mut flags = self.byte()?;
-        let has_blocks = version == 2 && flags & BLOCK_TABLE != 0;
+        let has_blocks = version >= 2 && flags & BLOCK_TABLE != 0;
         if has_blocks {
             flags ^= BLOCK_TABLE;
         }
@@ -357,9 +392,27 @@ impl<'a> Reader<'a> {
         Ok(Route { slot, points })
     }
 
-    fn play(&mut self, formations: &[String], version: u8) -> Result<Play> {
+    fn play(&mut self, formations: &[String], folders: &[String], version: u8) -> Result<Play> {
+        if formations.is_empty() {
+            return Err(invalid("A play must reference a formation."));
+        }
         let formation_name = formations[self.uint(formations.len() - 1)?].clone();
         let play_name = self.text()?;
+        let (folder, is_best) = if version >= 3 {
+            let index = self.uint(folders.len())?;
+            let folder = if index == 0 {
+                String::new()
+            } else {
+                folders[index - 1].clone()
+            };
+            let flags = self.byte()?;
+            if flags > 1 {
+                return Err(invalid("Unknown Quickshare play flags."));
+            }
+            (folder, flags == 1)
+        } else {
+            (String::new(), false)
+        };
         let count = self.uint(MAX_ROUTES_PER_PLAY)?;
         let mut remaining = MAX_POINTS_PER_PLAY;
         let mut routes = Vec::with_capacity(count);
@@ -372,6 +425,8 @@ impl<'a> Reader<'a> {
             formation_name,
             play_name,
             routes,
+            folder,
+            is_best,
         })
     }
 }
@@ -383,28 +438,44 @@ pub(super) fn decode(data: &[u8]) -> Result<Snapshot> {
         return Err(invalid("Unknown Quickshare file format."));
     }
     let version = reader.byte()?;
-    if version != 1 && version != 2 {
+    if !(1..=3).contains(&version) {
         return Err(invalid("Unknown Quickshare file version."));
     }
     let kind = match reader.byte()? {
         0 => ShareKind::Play,
         1 => ShareKind::Playbook,
+        2 if version >= 3 => ShareKind::Folder,
         _ => return Err(invalid("Unknown Quickshare selection.")),
     };
     let count = reader.uint(MAX_PLAYS)?;
-    if count == 0 {
+    if count == 0 && kind != ShareKind::Folder {
         return Err(invalid("The Quickshare formation table is empty."));
     }
     let formations = (0..count)
         .map(|_| reader.text())
         .collect::<Result<Vec<_>>>()?;
+    let (folders, folder) = if version >= 3 {
+        let count = reader.uint(crate::folder::MAX_FOLDERS)?;
+        let folders = (0..count)
+            .map(|_| reader.text())
+            .collect::<Result<Vec<_>>>()?;
+        let root = reader.uint(folders.len())?;
+        let folder = if root == 0 {
+            String::new()
+        } else {
+            folders[root - 1].clone()
+        };
+        (folders, folder)
+    } else {
+        (Vec::new(), String::new())
+    };
     let count = reader.uint(if kind == ShareKind::Play {
         1
     } else {
         MAX_PLAYS
     })?;
     let plays = (0..count)
-        .map(|_| reader.play(&formations, version))
+        .map(|_| reader.play(&formations, &folders, version))
         .collect::<Result<Vec<_>>>()?;
     if reader.cursor != raw.len() {
         return Err(invalid("Unexpected trailing Quickshare data."));
@@ -413,5 +484,7 @@ pub(super) fn decode(data: &[u8]) -> Result<Snapshot> {
         version: 1,
         kind,
         plays,
+        folders,
+        folder,
     })
 }

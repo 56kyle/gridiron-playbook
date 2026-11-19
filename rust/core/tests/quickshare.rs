@@ -123,9 +123,13 @@ fn compress(raw: &[u8]) -> Vec<u8> {
 
 fn single_route(points: Vec<Point>) -> Snapshot {
     Snapshot {
+        folders: vec![],
+        folder: String::new(),
         version: 1,
         kind: ShareKind::Play,
         plays: vec![Play {
+            folder: String::new(),
+            is_best: false,
             formation_name: "Unknown".into(),
             play_name: "".into(),
             routes: vec![Route { slot: 250, points }],

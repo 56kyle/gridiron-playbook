@@ -17,6 +17,26 @@ enum Edit {
     CreatePlay {
         formation_name: String,
         play_name: String,
+        #[serde(default)]
+        folder: String,
+    },
+    CreateFolder {
+        folder: String,
+    },
+    RenameFolder {
+        folder: String,
+        new_folder: String,
+    },
+    DeleteFolder {
+        folder: String,
+    },
+    AssignFolder {
+        indices: Vec<usize>,
+        folder: String,
+    },
+    SetBestPlay {
+        play_index: usize,
+        is_best: bool,
     },
     DuplicatePlay {
         play_index: usize,
@@ -198,6 +218,7 @@ fn delete_points(play: &mut Value, normalized: &Play, points: Vec<PointSelection
 fn mutate_play(play: &mut Value, edit: Edit) -> Result<()> {
     let normalized = document::play_from_raw(play)?;
     match edit {
+        Edit::SetBestPlay { is_best, .. } => play["bBestPlay_0"] = json!(is_best),
         Edit::RenamePlay { play_name, .. } => play["PlayName_0"] = json!(name(&play_name)?),
         Edit::ChangeFormation { formation_name, .. } => {
             play["FormationName_0"] = json!(name(&formation_name)?)
@@ -382,19 +403,58 @@ pub fn apply_edit(text: &str, command_json: &str) -> Result<String> {
         .map_err(|error| Error::new("invalid_command", error.to_string()))?;
     let mut document = document::parse_document(text)?;
     let before = serde_json::to_string(&document)?;
+    let folder_edit = match &command {
+        Edit::CreateFolder { folder } => {
+            crate::folder::create(&mut document, folder)?;
+            true
+        }
+        Edit::RenameFolder { folder, new_folder } => {
+            crate::folder::rename(&mut document, folder, new_folder)?;
+            true
+        }
+        Edit::DeleteFolder { folder } => {
+            crate::folder::delete(&mut document, folder)?;
+            true
+        }
+        _ => false,
+    };
+    if folder_edit {
+        let after = document::serialize_document(&document)?;
+        return Ok(if before == after {
+            text.to_owned()
+        } else {
+            after
+        });
+    }
     let mut plays = document::plays(&document)?.clone();
     match command {
         Edit::CreatePlay {
             formation_name,
             play_name,
-        } => plays.insert(
-            0,
-            document::play_to_raw(&Play {
-                formation_name: name(&formation_name)?,
-                play_name: name(&play_name)?,
-                routes: vec![],
-            }),
-        ),
+            folder,
+        } => {
+            if !folder.is_empty() {
+                crate::folder::require(&crate::folder::folders(&document)?, &folder)?;
+            }
+            plays.insert(
+                0,
+                document::play_to_raw(&Play {
+                    formation_name: name(&formation_name)?,
+                    play_name: name(&play_name)?,
+                    routes: vec![],
+                    folder,
+                    is_best: false,
+                }),
+            )
+        }
+        Edit::AssignFolder { indices, folder } => {
+            if !folder.is_empty() {
+                crate::folder::require(&crate::folder::folders(&document)?, &folder)?;
+            }
+            for index in selection(&indices, plays.len())? {
+                plays[index]["Folder_0"] = json!(folder);
+            }
+        }
         Edit::DuplicatePlay {
             play_index,
             play_name,
@@ -425,6 +485,7 @@ pub fn apply_edit(text: &str, command_json: &str) -> Result<String> {
         other => {
             let play_index = match &other {
                 Edit::RenamePlay { play_index, .. }
+                | Edit::SetBestPlay { play_index, .. }
                 | Edit::ChangeFormation { play_index, .. }
                 | Edit::AddRoute { play_index, .. }
                 | Edit::MovePoint { play_index, .. }
@@ -442,6 +503,7 @@ pub fn apply_edit(text: &str, command_json: &str) -> Result<String> {
         }
     }
     document::replace_plays(&mut document, plays)?;
+    crate::folder::merge(&mut document, &[])?;
     let after = document::serialize_document(&document)?;
     Ok(if before == after {
         text.to_owned()
@@ -465,7 +527,16 @@ pub fn transfer_plays(
     let mut source_plays = document::plays(&source_doc)?.clone();
     let mut target_plays = document::plays(&target_doc)?.clone();
     let indices: Vec<usize> = serde_json::from_str(indices_json)?;
-    let selected = selection(&indices, source_plays.len())?;
+    let selected = if indices.is_empty() && source_plays.is_empty() {
+        Vec::new()
+    } else {
+        selection(&indices, source_plays.len())?
+    };
+    let added_folders = if selected.len() == source_plays.len() {
+        crate::folder::folders(&source_doc)?
+    } else {
+        Vec::new()
+    };
     if insertion > target_plays.len() {
         return Err(invalid_index());
     }
@@ -475,6 +546,7 @@ pub fn transfer_plays(
         .collect();
     target_plays.splice(insertion..insertion, copied);
     document::replace_plays(&mut target_doc, target_plays)?;
+    crate::folder::merge(&mut target_doc, &added_folders)?;
     let target_result = document::serialize_document(&target_doc)?;
     let source_result = if mode == "move" {
         for index in selected.into_iter().rev() {

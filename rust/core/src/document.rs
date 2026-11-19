@@ -31,6 +31,10 @@ pub struct Play {
     pub formation_name: String,
     pub play_name: String,
     pub routes: Vec<Route>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub folder: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_best: bool,
 }
 
 fn shape(message: &str) -> Error {
@@ -106,6 +110,22 @@ pub fn play_from_raw(value: &Value) -> Result<Play> {
         .to_owned();
     validate_name(&formation_name)?;
     validate_name(&play_name)?;
+    let folder = match value.get("Folder_0") {
+        None => String::new(),
+        Some(value) => value
+            .as_str()
+            .ok_or_else(|| shape("A play folder must be text."))?
+            .to_owned(),
+    };
+    if !folder.is_empty() {
+        crate::folder::validate_path(&folder)?;
+    }
+    let is_best = match value.get("bBestPlay_0") {
+        None => false,
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| shape("A play's best-play flag must be a boolean."))?,
+    };
     let raw_routes = value
         .get("Routes_0")
         .and_then(Value::as_array)
@@ -139,6 +159,8 @@ pub fn play_from_raw(value: &Value) -> Result<Play> {
         formation_name,
         play_name,
         routes,
+        folder,
+        is_best,
     })
 }
 
@@ -170,7 +192,7 @@ pub fn normalized_plays(document: &Value) -> Result<Vec<Play>> {
 }
 
 pub fn play_to_raw(play: &Play) -> Value {
-    json!({"FormationName_0":play.formation_name,"PlayName_0":play.play_name,
+    json!({"FormationName_0":play.formation_name,"PlayName_0":play.play_name,"Folder_0":play.folder,"bBestPlay_0":play.is_best,
         "Routes_0":play.routes.iter().map(|route| json!({"Slot_0":route.slot,
             "Points_0":route.points.iter().map(point_to_raw).collect::<Vec<_>>() })).collect::<Vec<_>>()})
 }
@@ -210,6 +232,7 @@ fn validate_value(document: &Value) -> Result<()> {
         return Err(shape("Extra save bytes must be integers from 0 to 255."));
     }
     normalized_plays(document)?;
+    crate::folder::folders(document)?;
     Ok(())
 }
 
@@ -248,13 +271,16 @@ pub fn inspect_document(text: &str) -> Result<String> {
             "yards":block::route_yards_without_blocks(route,formation::start(&play.formation_name,route.slot)),
             "ends_with_block":block::ends_with_block(&route.points)
         })).collect();
-        json!({"formation_name":play.formation_name,"play_name":play.play_name,"routes":routes})
+        json!({"formation_name":play.formation_name,"play_name":play.play_name,"routes":routes,"folder":play.folder,"is_best":play.is_best})
     }).collect();
-    Ok(serde_json::to_string(&json!({"plays":inspected}))?)
+    Ok(serde_json::to_string(
+        &json!({"plays":inspected,"folders":crate::folder::folders(&document)?}),
+    )?)
 }
 
 pub fn serialization_document(text: &str) -> Result<String> {
     let mut document = parse_document(text)?;
+    crate::folder::merge(&mut document, &[])?;
     let template: Value = serde_json::from_str(include_str!("blank.json"))?;
     let schemas = document
         .pointer_mut("/schemas/schemas")

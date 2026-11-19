@@ -2,6 +2,7 @@ pub mod block;
 pub mod document;
 pub mod edit;
 pub mod error;
+pub mod folder;
 pub mod formation;
 pub mod quickshare;
 

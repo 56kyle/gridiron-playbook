@@ -27,16 +27,16 @@ class GridironStructPropertySchema(GridironModel):
     struct: GridironStructDescriptor = Field(alias="Struct")
 
 
-class GridironArrayPropertySchema(GridironModel):
-    """An array of Unreal structs."""
-
-    array: GridironStructPropertySchema = Field(alias="Array")
-
-
 class GridironOtherPropertySchema(GridironModel):
     """A scalar property described by its Unreal type name."""
 
     other: str = Field(alias="Other")
+
+
+class GridironArrayPropertySchema(GridironModel):
+    """An array of Unreal structs or scalar values."""
+
+    array: GridironStructPropertySchema | GridironOtherPropertySchema = Field(alias="Array")
 
 
 class GridironBytePropertySchema(GridironModel):

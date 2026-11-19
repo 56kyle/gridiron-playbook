@@ -100,6 +100,17 @@ fn encode_share<'py>(
     Ok(PyBytes::new_bound(py, &bytes))
 }
 #[pyfunction]
+fn encode_folder_share<'py>(
+    py: Python<'py>,
+    document: &str,
+    folder: &str,
+    precision: &str,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let bytes =
+        core::quickshare::encode_folder_share(document, folder, precision).map_err(core_error)?;
+    Ok(PyBytes::new_bound(py, &bytes))
+}
+#[pyfunction]
 fn inspect_share(data: &[u8]) -> PyResult<String> {
     core::quickshare::inspect_share(data).map_err(core_error)
 }
@@ -123,6 +134,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(decode_save, m)?)?;
     m.add_function(wrap_pyfunction!(encode_save, m)?)?;
     m.add_function(wrap_pyfunction!(encode_share, m)?)?;
+    m.add_function(wrap_pyfunction!(encode_folder_share, m)?)?;
     m.add_function(wrap_pyfunction!(inspect_share, m)?)?;
     m.add_function(wrap_pyfunction!(import_share, m)?)?;
     Ok(())

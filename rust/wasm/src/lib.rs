@@ -57,6 +57,14 @@ pub fn encode_share(
         .map_err(js_error)
 }
 #[wasm_bindgen]
+pub fn encode_folder_share(
+    document: &str,
+    folder: &str,
+    precision: &str,
+) -> Result<Vec<u8>, JsValue> {
+    core::quickshare::encode_folder_share(document, folder, precision).map_err(js_error)
+}
+#[wasm_bindgen]
 pub fn inspect_share(data: &[u8]) -> Result<String, JsValue> {
     core::quickshare::inspect_share(data).map_err(js_error)
 }

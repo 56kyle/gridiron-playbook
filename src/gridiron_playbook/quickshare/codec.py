@@ -1,4 +1,4 @@
-"""Portable Quickshare v2 encoder and v1/v2 decoder."""
+"""Portable Quickshare encoder with backward-compatible folder metadata."""
 
 import math
 import struct
@@ -6,6 +6,7 @@ import zlib
 from enum import Enum
 from io import BytesIO
 
+from gridiron_playbook.folder import MAX_FOLDERS
 from gridiron_playbook.formations import formation_starts
 from gridiron_playbook.play import GridironPlay
 from gridiron_playbook.point import GridironPoint
@@ -40,7 +41,7 @@ class Precision(str, Enum):
 
 
 _MAGIC = b"GQS"
-WIRE_VERSION = 2
+WIRE_VERSION = 3
 _BLOCK_TABLE = 8
 MAX_SHARE_BYTES: int = MAX_SNAPSHOT_BYTES
 _GRID_LIMIT = (1 << 30) - 1
@@ -127,19 +128,31 @@ def _write_route(
 def encode_share(snapshot: ShareSnapshot, precision: Precision = Precision.EXACT) -> bytes:
     """Encode a bounded self-contained payload, using exact coordinates by default."""
     precision = Precision(precision)
+    folders: tuple[str, ...] = snapshot.folder_table()
+    version: int = (
+        WIRE_VERSION if folders or snapshot.kind == "folder" or any(play.is_best for play in snapshot.plays) else 2
+    )
     data = bytearray(_MAGIC)
-    data.append(WIRE_VERSION)
-    data.append(0 if snapshot.kind == "play" else 1)
+    data.append(version)
+    data.append({"play": 0, "playbook": 1, "folder": 2}[snapshot.kind])
     formations: dict[str, int] = {}
     for play in snapshot.plays:
         _ = formations.setdefault(play.formation_name, len(formations))
     data.extend(_uint(len(formations)))
     for formation in formations:
         data.extend(_text(formation))
+    if version == 3:
+        data.extend(_uint(len(folders)))
+        for folder in folders:
+            data.extend(_text(folder))
+        data.extend(_uint(folders.index(snapshot.folder) + 1 if snapshot.folder else 0))
     data.extend(_uint(len(snapshot.plays)))
     for play in snapshot.plays:
         data.extend(_uint(formations[play.formation_name]))
         data.extend(_text(play.play_name))
+        if version == 3:
+            data.extend(_uint(folders.index(play.folder) + 1 if play.folder else 0))
+            data.append(int(play.is_best))
         data.extend(_uint(len(play.routes)))
         for route in play.routes:
             _write_route(data, route, precision, formation_starts(play.formation_name).get(route.slot))
@@ -226,7 +239,7 @@ class _Reader:
 
     def route(self, remaining: int, version: int) -> GridironRoute:
         slot, flags = self.take(2)
-        has_blocks: bool = version == 2 and bool(flags & _BLOCK_TABLE)
+        has_blocks: bool = version >= 2 and bool(flags & _BLOCK_TABLE)
         if has_blocks:
             flags ^= _BLOCK_TABLE
         if flags > 5:
@@ -238,16 +251,30 @@ class _Reader:
             points = expand_blocks(points, self.blocks(points, flags >> 1, remaining - count))
         return GridironRoute(Slot_0=slot, Points_0=tuple(points))
 
-    def play(self, formations: list[str], version: int) -> GridironPlay:
+    def play(self, formations: list[str], version: int, folders: tuple[str, ...] = ()) -> GridironPlay:
+        if not formations:
+            raise ValueError("The Quickshare formation table is empty.")
         formation: str = formations[self.uint(len(formations) - 1)]
         name: str = self.text()
+        folder: str = ""
+        flags: int = 0
+        if version == 3:
+            folder_index: int = self.uint(len(folders))
+            folder = folders[folder_index - 1] if folder_index else ""
+            flags = self.take(1)[0]
+            if flags > 1:
+                raise ValueError("Unknown Quickshare play metadata flags.")
         routes: list[GridironRoute] = []
         remaining: int = MAX_POINTS_PER_PLAY
         for _ in range(self.uint(MAX_ROUTES_PER_PLAY)):
             route: GridironRoute = self.route(remaining, version)
             remaining -= len(route.points)
             routes.append(route)
-        return GridironPlay(FormationName_0=formation, PlayName_0=name, Routes_0=tuple(routes))
+        if version < 3:
+            return GridironPlay(FormationName_0=formation, PlayName_0=name, Routes_0=tuple(routes))
+        return GridironPlay(
+            FormationName_0=formation, PlayName_0=name, Routes_0=tuple(routes), Folder_0=folder, bBestPlay_0=bool(flags)
+        )
 
 
 def decode_share(data: bytes) -> ShareSnapshot:
@@ -266,17 +293,29 @@ def decode_share(data: bytes) -> ShareSnapshot:
     reader = _Reader(raw)
     magic: bytes = reader.take(len(_MAGIC))
     version: int = reader.take(1)[0]
-    if magic != _MAGIC or version not in {1, WIRE_VERSION}:
+    if magic != _MAGIC or version not in {1, 2, WIRE_VERSION}:
         raise ValueError("Unknown Quickshare file format or version.")
     kind: int = reader.take(1)[0]
-    if kind > 1:
+    if kind > (2 if version == 3 else 1):
         raise ValueError("Unknown Quickshare selection.")
     formations: list[str] = [reader.text() for _ in range(reader.uint(MAX_PLAYS))]
-    if not formations:
+    if not formations and kind != 2:
         raise ValueError("The Quickshare formation table is empty.")
+    folders: tuple[str, ...] = ()
+    folder: str = ""
+    if version == 3:
+        folders = tuple(reader.text() for _ in range(reader.uint(MAX_FOLDERS)))
+        folder_index: int = reader.uint(len(folders))
+        folder = folders[folder_index - 1] if folder_index else ""
     plays: tuple[GridironPlay, ...] = tuple(
-        reader.play(formations, version) for _ in range(reader.uint(1 if kind == 0 else MAX_PLAYS))
+        reader.play(formations, version, folders) for _ in range(reader.uint(1 if kind == 0 else MAX_PLAYS))
     )
     if reader.stream.read(1):
         raise ValueError("Unexpected trailing Quickshare data.")
-    return ShareSnapshot(version=1, kind="play" if kind == 0 else "playbook", plays=plays)
+    return ShareSnapshot(
+        version=1,
+        kind="play" if kind == 0 else "playbook" if kind == 1 else "folder",
+        plays=plays,
+        folders=folders,
+        folder=folder,
+    )
