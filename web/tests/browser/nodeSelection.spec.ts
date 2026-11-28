@@ -65,6 +65,97 @@ async function nodePositions(nodes: Locator): Promise<number[][]> {
   );
 }
 
+async function viewBox(page: Page): Promise<number[]> {
+  return (await page.getByTestId("play-field").getAttribute("viewBox"))!.split(" ").map(Number);
+}
+
+test("dragging a route line moves all its nodes as one undoable edit without reframing", async ({ page }) => {
+  await openRoutes(page);
+  const before = await routePoints(page, 0);
+  const other = await routePoints(page, 1);
+  const camera = await viewBox(page);
+  await hoverSvg(page, before[0]![0]!, (before[0]![1]! + before[1]![1]!) / 2);
+  await page.mouse.down();
+  await hoverSvg(page, before[0]![0]! + 60, (before[0]![1]! + before[1]![1]!) / 2 - 60);
+  const preview = await routePoints(page, 0);
+  const delta = [preview[0]![0]! - before[0]![0]!, preview[0]![1]! - before[0]![1]!];
+  const pixel = await page
+    .getByTestId("play-field")
+    .evaluate((element) => 1 / (element as SVGSVGElement).getScreenCTM()!.a);
+  expect(Math.abs(delta[0]! - 60)).toBeLessThan(pixel);
+  expect(Math.abs(delta[1]! + 60)).toBeLessThan(pixel);
+  for (let index = 0; index < before.length; index++) {
+    expect(preview[index]![0]! - before[index]![0]!).toBeCloseTo(delta[0]!, 5);
+    expect(preview[index]![1]! - before[index]![1]!).toBeCloseTo(delta[1]!, 5);
+  }
+  await page.mouse.up();
+  await waitForRecovery(page);
+  expect(await routePoints(page, 1)).toEqual(other);
+  expect(await viewBox(page)).toEqual(camera);
+  await expect(selectedNodes(page)).toHaveCount(0);
+  await page.keyboard.press("Control+z");
+  await expect(page.getByRole("button", { name: "Undo", exact: true })).toBeDisabled();
+  expect(await routePoints(page, 0)).toEqual(before);
+});
+
+test("drawing at the upper edge scrolls continuously and keeps the view after finishing", async ({ page }) => {
+  await openRoutes(page);
+  await page.getByRole("button", { name: /^Draw QB route, slot/ }).click();
+  await hoverSvg(page, 400, 8);
+  await expect.poll(async () => (await viewBox(page))[1]!).toBeLessThan(-150);
+  await page.mouse.move(0, 0);
+  const camera = await viewBox(page);
+  await clickSvg(page, camera[0]! + 400, camera[1]! + 100);
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("route-2")).toBeVisible();
+  expect(await viewBox(page)).toEqual(camera);
+  expect((await routePoints(page, 2))[0]![1]).toBeLessThan(0);
+});
+
+test("node dragging scrolls beyond the old field boundary and Escape cancels the edit", async ({ page }) => {
+  await openRoutes(page);
+  await page.getByTestId("route-0").click();
+  const before = await routePoints(page, 0);
+  const node = page.getByTestId("play-field").locator('[data-node-route="0"] [data-point-index="2"]');
+  const bounds = (await node.boundingBox())!;
+  await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+  await page.mouse.down();
+  await hoverSvg(page, before[2]![0]!, 8);
+  await expect.poll(async () => (await viewBox(page))[1]!).toBeLessThan(-150);
+  expect((await routePoints(page, 0))[2]![1]).toBeLessThan(0);
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  expect(await routePoints(page, 0)).toEqual(before);
+  await expect(page.getByRole("button", { name: "Undo", exact: true })).toBeDisabled();
+  await page.getByRole("button", { name: "Fit play", exact: true }).click();
+  const camera = await viewBox(page);
+  for (const [x, y] of before) {
+    expect(x).toBeGreaterThan(camera[0]!);
+    expect(y).toBeGreaterThan(camera[1]!);
+    expect(y).toBeLessThan(camera[1]! + camera[3]!);
+  }
+});
+
+test("pan and zoom change only the view and preserve drawing and selection", async ({ page }) => {
+  await openRoutes(page);
+  const before = await routePoints(page, 0);
+  await page.getByRole("button", { name: "Pan", exact: true }).click();
+  await hoverSvg(page, 400, 300);
+  await page.mouse.down();
+  await hoverSvg(page, 450, 350);
+  await page.mouse.up();
+  expect((await viewBox(page))[0]).toBeCloseTo(-50, 0);
+  await page.getByRole("button", { name: "Zoom in", exact: true }).click();
+  expect((await viewBox(page))[2]).toBe(640);
+  expect(await routePoints(page, 0)).toEqual(before);
+  await expect(page.getByRole("button", { name: "Undo", exact: true })).toBeDisabled();
+  await page.getByRole("button", { name: "Pan", exact: true }).click();
+  await page.getByRole("button", { name: "Fit play", exact: true }).click();
+  await page.getByTestId("route-0").click();
+  await page.locator(".field-tools").getByRole("button", { name: "Delete route", exact: true }).click();
+  await expect(page.getByTestId("route-1")).toHaveCount(0);
+});
+
 for (const selection of ["sidebar", "field"] as const) {
   test(`Delete removes the whole route selected in the ${selection} and supports undo`, async ({ page }) => {
     await openRoutes(page);

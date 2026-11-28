@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { fieldTransform } from "../src/field";
-import { groupTranslation, mergeNodeSelections, nodesInBox, routeWithMostNodes } from "../src/nodeSelection";
+import { mergeNodeSelections, nodesInBox, routeWithMostNodes } from "../src/nodeSelection";
 import type { Play } from "../src/types";
 
 test("box selection includes boundary nodes across routes in either drag direction", () => {
@@ -57,38 +57,4 @@ test("additive box selection preserves existing nodes without duplicates", () =>
   ];
   const last = { route_index: 1, point_index: 2 };
   assert.deepEqual(mergeNodeSelections(first, [first[0]!, last]), [...first, last]);
-});
-
-test("group movement clamps the whole selection without changing relative spacing", () => {
-  assert.deepEqual(
-    groupTranslation(
-      [
-        [10, 20],
-        [790, 610],
-      ],
-      [100, 100]
-    ),
-    [10, 20]
-  );
-  assert.deepEqual(
-    groupTranslation(
-      [
-        [10, 20],
-        [790, 610],
-      ],
-      [-100, -100]
-    ),
-    [-10, -20]
-  );
-  assert.deepEqual(
-    groupTranslation(
-      [
-        [10, 20],
-        [790, 610],
-      ],
-      [5, -4]
-    ),
-    [5, -4]
-  );
-  assert.deepEqual(groupTranslation([], [10, 10]), [0, 0]);
 });

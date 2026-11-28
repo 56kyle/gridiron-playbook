@@ -944,6 +944,12 @@ onBeforeUnmount(() => {
         <dd><kbd>Shift click</kbd> or <kbd>Ctrl/⌘ click</kbd></dd>
         <dt>Move selected nodes</dt>
         <dd>Drag any selected node</dd>
+        <dt>Move a route</dt>
+        <dd>Drag its line</dd>
+        <dt>Pan the field</dt>
+        <dd>Scroll, middle-drag, or use Pan</dd>
+        <dt>Zoom the field</dt>
+        <dd><kbd>Ctrl/⌘ wheel</kbd> or the + / − buttons</dd>
         <dt>Add node / block</dt>
         <dd><kbd>N</kbd> / <kbd>B</kbd></dd>
         <dt>Select multiple plays</dt>

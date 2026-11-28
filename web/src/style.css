@@ -531,6 +531,27 @@ p {
 .play-diagram {
   width: 100%;
 }
+.field-navigation {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+}
+.field-navigation button {
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: 0.75rem;
+}
+.play-field [data-route-index] {
+  cursor: grab;
+}
+.play-field.is-panning g[role="button"] {
+  cursor: grab;
+}
+.play-field.is-dragging g[role="button"] {
+  cursor: grabbing;
+}
 .play-field {
   display: block;
   width: 100%;

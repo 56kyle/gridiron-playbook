@@ -1,4 +1,4 @@
-import { FIELD_HEIGHT, FIELD_WIDTH, type FieldPoint, type FieldTransform } from "./field";
+import type { FieldPoint, FieldTransform } from "./field";
 import type { NodeSelection, Play } from "./types";
 
 export function nodeKey(node: NodeSelection): string {
@@ -34,22 +34,4 @@ export function routeWithMostNodes(nodes: NodeSelection[], preferred: number | n
     }
   }
   return maximum ? route : null;
-}
-
-export function groupTranslation(points: FieldPoint[], offset: FieldPoint): FieldPoint {
-  if (!points.length) return [0, 0];
-  let left = FIELD_WIDTH,
-    right = 0,
-    top = FIELD_HEIGHT,
-    bottom = 0;
-  for (const [x, y] of points) {
-    left = Math.min(left, x);
-    right = Math.max(right, x);
-    top = Math.min(top, y);
-    bottom = Math.max(bottom, y);
-  }
-  return [
-    Math.max(-left, Math.min(FIELD_WIDTH - right, offset[0])),
-    Math.max(-top, Math.min(FIELD_HEIGHT - bottom, offset[1])),
-  ];
 }

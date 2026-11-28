@@ -123,6 +123,19 @@ in Rust, retaining unrelated Unreal metadata and Exact-mode coordinate bits.
 The Wasm module runs in a worker, so file processing does not block pointer
 interaction and a parser trap can be recovered without losing the workspace.
 
+## Field controls
+
+Drag a route line to move all its nodes together. The player stays at its formation
+position. Drag individual nodes or a selected group to adjust part of a route.
+Drawing or dragging near a field edge scrolls the view automatically; you can keep
+extending a route without finishing and reopening it.
+
+Use **Pan**, middle-drag, or scroll to move the view. Use **+ / −** or
+**Ctrl/⌘ + wheel** to zoom, and **Fit play** to bring the whole play back into view.
+Camera changes do not change the play or add undo steps. **Esc** cancels a drag;
+each completed drag is one undoable edit. The field's delete button acts on the
+selected nodes, or on the selected route when no nodes are selected.
+
 ## Verify
 
 ```powershell

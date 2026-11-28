@@ -1,18 +1,10 @@
 <script setup lang="ts">
-import { computed, ref, useId, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from "vue";
 import type { Formation, NodeSelection, Play, Point } from "../types";
 import type { Draft } from "../workspace";
-import { groupTranslation, mergeNodeSelections, nodeKey, nodesInBox, routeWithMostNodes } from "../nodeSelection";
-import {
-  FIELD_HEIGHT,
-  FIELD_WIDTH,
-  fieldTransform,
-  insertionOnRoute,
-  markerLabel,
-  positionLabel,
-  routeColor,
-  type FieldPoint,
-} from "../field";
+import { mergeNodeSelections, nodeKey, nodesInBox, routeWithMostNodes } from "../nodeSelection";
+import { fitViewport, initialViewport, useFieldViewport, zoomViewport } from "../fieldViewport";
+import { fieldTransform, insertionOnRoute, markerLabel, positionLabel, routeColor, type FieldPoint } from "../field";
 
 const props = withDefaults(
   defineProps<{
@@ -38,7 +30,14 @@ const emit = defineEmits<{
 }>();
 const field = ref<SVGSVGElement>();
 const id = useId().replaceAll(":", "");
-const transform = computed(() => fieldTransform(props.play, props.formation));
+const editingTransform = shallowRef(fieldTransform(props.play, props.formation));
+const transform = computed(() =>
+  props.readonly ? fieldTransform(props.play, props.formation) : editingTransform.value
+);
+const camera = useFieldViewport(field, (point) => updatePointer(pointerAt(point[0], point[1])));
+const viewport = camera.view;
+const panMode = ref(false);
+const panning = ref<{ pointer: number; client: FieldPoint } | null>(null);
 const selectedRoute = computed(() => (props.selected === null ? undefined : props.play.routes[props.selected]));
 const selectedNodes = ref<NodeSelection[]>([]);
 const selectedKeys = computed(() => new Set(selectedNodes.value.map(nodeKey)));
@@ -55,7 +54,7 @@ const drag = ref<
       start: FieldPoint;
       offset: FieldPoint;
       nodes: NodeSelection[];
-      positions: FieldPoint[];
+      wholeRoute: boolean;
     }
   | {
       kind: "box";
@@ -114,12 +113,22 @@ watch(
 
 watch([() => props.draft?.slot, () => props.play.formation_name], () => {
   cancelDrag();
+  if (props.draft) panMode.value = false;
   selectedNodes.value = [];
   addingNode.value = false;
   insertion.value = null;
   preview.value = null;
   undone.value = [];
 });
+watch(
+  () => props.play.formation_name,
+  () => {
+    editingTransform.value = fieldTransform(props.play, props.formation);
+    viewport.value = initialViewport();
+  }
+);
+onMounted(() => window.addEventListener("blur", cancelInteraction));
+onBeforeUnmount(() => window.removeEventListener("blur", cancelInteraction));
 watch(
   () => props.play.routes.map((route) => route.points.length).join(","),
   () => {
@@ -185,10 +194,13 @@ function chooseRoute(index: number): void {
   }
 }
 function pointer(event: MouseEvent | PointerEvent): FieldPoint | null {
+  return pointerAt(event.clientX, event.clientY);
+}
+function pointerAt(x: number, y: number): FieldPoint | null {
   const matrix = field.value?.getScreenCTM();
   if (!matrix) return null;
-  const point = new DOMPoint(Math.floor(event.clientX), Math.floor(event.clientY)).matrixTransform(matrix.inverse());
-  return [Math.max(0, Math.min(FIELD_WIDTH, point.x)), Math.max(0, Math.min(FIELD_HEIGHT, point.y))];
+  const point = new DOMPoint(Math.floor(x), Math.floor(y)).matrixTransform(matrix.inverse());
+  return [point.x, point.y];
 }
 function nearest(position: FieldPoint): { index: number; position: FieldPoint } | null {
   if (!selectedRoute.value || props.selected === null) return null;
@@ -201,7 +213,7 @@ function nearest(position: FieldPoint): { index: number; position: FieldPoint } 
   );
 }
 function place(event: MouseEvent): void {
-  if (props.readonly || event.button !== 0) return;
+  if (props.readonly || panMode.value || event.button !== 0) return;
   const position = pointer(event);
   if (!position) return;
   if (addingNode.value) {
@@ -210,6 +222,7 @@ function place(event: MouseEvent): void {
       emit("insert", target.index, transform.value.unproject(target.position));
       addingNode.value = false;
       insertion.value = null;
+      camera.stop();
     }
   } else if (props.draft) {
     emit("draft", [...props.draft.points, transform.value.unproject(position)]);
@@ -220,23 +233,105 @@ function place(event: MouseEvent): void {
 }
 function movePointer(event: PointerEvent): void {
   if (props.readonly) return;
-  const position = pointer(event);
+  if (panning.value?.pointer === event.pointerId) {
+    const matrix = field.value?.getScreenCTM();
+    if (matrix) {
+      viewport.value.x -= (event.clientX - panning.value.client[0]) / matrix.a;
+      viewport.value.y -= (event.clientY - panning.value.client[1]) / matrix.d;
+      panning.value.client = [event.clientX, event.clientY];
+    }
+    return;
+  }
+  if (panMode.value) {
+    camera.stop();
+    return;
+  }
+  if (drag.value && drag.value.pointer !== event.pointerId) return;
+  updatePointer(pointer(event));
+  if (props.draft || addingNode.value || drag.value?.kind === "nodes") camera.track([event.clientX, event.clientY]);
+}
+function updatePointer(position: FieldPoint | null): void {
   if (!position) return;
   if (props.draft) preview.value = position;
   else if (addingNode.value) insertion.value = nearest(position);
-  else if (drag.value?.pointer === event.pointerId) {
+  else if (drag.value) {
     const current = drag.value;
     if (current.kind === "nodes") {
-      current.offset = groupTranslation(current.positions, [
-        position[0] - current.start[0],
-        position[1] - current.start[1],
-      ]);
+      current.offset = [position[0] - current.start[0], position[1] - current.start[1]];
     } else {
       current.position = position;
       const inside = nodesInBox(props.play, transform.value, current.start, position);
       selectedNodes.value = current.additive ? mergeNodeSelections(current.before, inside) : inside;
     }
   }
+}
+function startPan(event: PointerEvent): void {
+  suppressClick = false;
+  if (props.readonly || (event.button !== 1 && !(panMode.value && event.button === 0))) return;
+  event.preventDefault();
+  event.stopPropagation();
+  camera.stop();
+  focus();
+  field.value?.setPointerCapture(event.pointerId);
+  panning.value = { pointer: event.pointerId, client: [event.clientX, event.clientY] };
+}
+function cancelInteraction(): void {
+  camera.stop();
+  const pan = panning.value;
+  panning.value = null;
+  if (pan && field.value?.hasPointerCapture(pan.pointer)) field.value.releasePointerCapture(pan.pointer);
+  cancelDrag();
+}
+function zoom(factor: number, anchor?: FieldPoint): void {
+  if (drag.value || panning.value) return;
+  camera.stop();
+  const view = viewport.value;
+  viewport.value = zoomViewport(view, factor, anchor ?? [view.x + view.width / 2, view.y + view.height / 2]);
+  preview.value = null;
+}
+function wheel(event: WheelEvent): void {
+  if (props.readonly || drag.value || panning.value) return;
+  event.preventDefault();
+  camera.stop();
+  const matrix = field.value?.getScreenCTM();
+  if (!matrix) return;
+  if (event.ctrlKey || event.metaKey)
+    zoom(Math.exp(Math.max(-1, Math.min(1, event.deltaY / 400))), pointer(event) ?? undefined);
+  else {
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 400 : 1;
+    viewport.value.x += ((event.shiftKey ? event.deltaY : event.deltaX) * unit) / matrix.a;
+    viewport.value.y += ((event.shiftKey ? 0 : event.deltaY) * unit) / matrix.d;
+    preview.value = null;
+  }
+}
+function fit(): void {
+  camera.stop();
+  viewport.value = fitViewport(
+    [
+      ...(props.formation?.positions ?? []),
+      ...props.play.routes.flatMap((route) => route.points),
+      ...(props.draft?.points ?? []),
+    ].map(transform.value.project)
+  );
+  preview.value = null;
+}
+function startRouteDrag(event: PointerEvent, route: number): void {
+  if (props.readonly || props.draft || addingNode.value || event.button !== 0) return;
+  const position = pointer(event);
+  if (!position) return;
+  focus();
+  pendingRoute = route;
+  emit("select", route);
+  selectedNodes.value = props.play.routes[route]!.points.map((_, point_index) => ({ route_index: route, point_index }));
+  field.value?.setPointerCapture(event.pointerId);
+  drag.value = {
+    kind: "nodes",
+    pointer: event.pointerId,
+    start: position,
+    offset: [0, 0],
+    nodes: [...selectedNodes.value],
+    wholeRoute: true,
+  };
 }
 function startBox(event: PointerEvent): void {
   if (props.readonly || props.draft || addingNode.value || event.button !== 0) return;
@@ -271,9 +366,7 @@ function startDrag(event: PointerEvent, route: number, index: number): void {
     start: position,
     offset: [0, 0],
     nodes: [...selectedNodes.value],
-    positions: selectedNodes.value.map((node) =>
-      transform.value.project(props.play.routes[node.route_index]!.points[node.point_index]!)
-    ),
+    wholeRoute: false,
   };
 }
 function releaseDrag(): void {
@@ -282,14 +375,23 @@ function releaseDrag(): void {
   if (current && field.value?.hasPointerCapture(current.pointer)) field.value.releasePointerCapture(current.pointer);
 }
 function cancelDrag(): void {
+  camera.stop();
   const current = drag.value;
+  if (current?.kind === "nodes" && current.wholeRoute) selectedNodes.value = [];
   if (current?.kind === "box") selectedNodes.value = current.before;
   if (current) suppressClick = true;
   releaseDrag();
 }
 function endDrag(event: PointerEvent): void {
+  camera.stop();
+  if (panning.value?.pointer === event.pointerId) {
+    suppressClick = true;
+    cancelInteraction();
+    return;
+  }
   if (drag.value?.pointer !== event.pointerId) return;
   movePointer(event);
+  camera.stop();
   const current = drag.value;
   releaseDrag();
   suppressClick = true;
@@ -302,6 +404,7 @@ function endDrag(event: PointerEvent): void {
       y: current.offset[0] / transform.value.scale,
     });
   }
+  if (current.kind === "nodes" && current.wholeRoute) selectedNodes.value = [];
 }
 function consumeClick(event: MouseEvent): void {
   if (suppressClick && event.detail > 0) {
@@ -324,6 +427,8 @@ function finish(): void {
   if (props.draft && props.draft.points.length >= minimumPoints.value) emit("finish");
 }
 function toggleNode(): void {
+  camera.stop();
+  panMode.value = false;
   selectedNodes.value = [];
   addingNode.value = !addingNode.value;
   insertion.value = null;
@@ -338,6 +443,11 @@ function handleKey(event: KeyboardEvent): boolean {
   if (props.readonly || event.altKey) return false;
   const key = event.key.toLowerCase(),
     modifier = event.ctrlKey || event.metaKey;
+  if (key === "escape" && (drag.value || panning.value)) {
+    cancelInteraction();
+    event.preventDefault();
+    return true;
+  }
   if (props.draft) {
     if (modifier && key === "z") event.shiftKey ? redoPoint() : undoPoint();
     else if (event.ctrlKey && key === "y") redoPoint();
@@ -366,25 +476,54 @@ defineExpose({ handleKey, selectRoute: chooseRoute, focus, hasFocus });
 
 <template>
   <section class="play-diagram" aria-label="Play diagram">
+    <div v-if="!readonly" class="field-navigation" role="toolbar" aria-label="Field view">
+      <button
+        :aria-pressed="panMode"
+        :disabled="!!drag || !!panning"
+        :class="{ primary: panMode }"
+        title="Drag to pan; middle-drag also pans"
+        @click="
+          panMode = !panMode;
+          camera.stop();
+        "
+      >
+        Pan
+      </button>
+      <button
+        aria-label="Zoom out"
+        title="Zoom out (Ctrl/⌘ + wheel)"
+        :disabled="!!drag || !!panning"
+        @click="zoom(1.25)"
+      >
+        −
+      </button>
+      <button aria-label="Zoom in" title="Zoom in (Ctrl/⌘ + wheel)" :disabled="!!drag || !!panning" @click="zoom(0.8)">
+        +
+      </button>
+      <button :disabled="!!drag || !!panning" @click="fit">Fit play</button>
+    </div>
     <svg
       ref="field"
       data-testid="play-field"
       class="play-field"
-      :viewBox="`0 0 ${FIELD_WIDTH} ${FIELD_HEIGHT}`"
+      :viewBox="`${viewport.x} ${viewport.y} ${viewport.width} ${viewport.height}`"
       :role="readonly ? 'img' : 'group'"
       :aria-label="readonly ? 'Route diagram' : 'Route editing field'"
       :tabindex="readonly ? undefined : 0"
-      :style="{ cursor: draft || addingNode ? 'crosshair' : 'default' }"
+      :class="{ 'is-panning': panMode || panning, 'is-dragging': !!drag || !!panning }"
+      :style="{ cursor: panning ? 'grabbing' : panMode ? 'grab' : draft || addingNode ? 'crosshair' : 'default' }"
       @click="place"
       @click.capture="consumeClick"
-      @pointerdown.capture="suppressClick = false"
+      @pointerdown.capture="startPan"
       @pointermove="movePointer"
       @pointerup="endDrag"
-      @lostpointercapture="cancelDrag"
-      @pointercancel="cancelDrag"
+      @lostpointercapture="cancelInteraction"
+      @pointercancel="cancelInteraction"
+      @wheel="wheel"
       @pointerleave="
         preview = null;
         insertion = null;
+        camera.stop();
       "
       @contextmenu.prevent="draft && undoPoint()"
     >
@@ -407,9 +546,18 @@ defineExpose({ handleKey, selectRoute: chooseRoute, focus, hasFocus });
           <path d="M1 1L11 6L1 11" fill="none" stroke="context-stroke" stroke-width="2.2" stroke-linejoin="round" />
         </marker>
       </defs>
-      <rect width="800" height="630" :fill="`url(#${id}-grid)`" @pointerdown="startBox" />
-      <path d="M18 0V630 M782 0V630" stroke="var(--grid)" pointer-events="none" />
-      <path :d="`M18 ${originY}H782`" stroke="var(--baseline)" stroke-width="1.5" pointer-events="none">
+      <rect v-bind="viewport" :fill="`url(#${id}-grid)`" @pointerdown="startBox" />
+      <path
+        :d="`M18 ${viewport.y}v${viewport.height} M782 ${viewport.y}v${viewport.height}`"
+        stroke="var(--grid)"
+        pointer-events="none"
+      />
+      <path
+        :d="`M${viewport.x} ${originY}h${viewport.width}`"
+        stroke="var(--baseline)"
+        stroke-width="1.5"
+        pointer-events="none"
+      >
         <title>Line of scrimmage</title>
       </path>
       <g
@@ -422,6 +570,7 @@ defineExpose({ handleKey, selectRoute: chooseRoute, focus, hasFocus });
         :aria-pressed="selected === index"
         :opacity="draft || (selected !== null && !nodeRoutes.includes(index)) ? 0.5 : 1"
         @click="chooseRoute(index)"
+        @pointerdown.stop.prevent="startRouteDrag($event, index)"
         @keydown.enter.prevent="chooseRoute(index)"
         @keydown.space.prevent="chooseRoute(index)"
       >
@@ -576,11 +725,11 @@ defineExpose({ handleKey, selectRoute: chooseRoute, focus, hasFocus });
         Add node
       </button>
       <button
-        :disabled="!selectedNodes.length || addingNode || !!drag"
-        title="Delete selected nodes (Delete)"
+        :disabled="addingNode || !!drag"
+        :title="selectedNodes.length ? 'Delete selected nodes (Delete)' : 'Delete route (Delete)'"
         @click="deleteSelection"
       >
-        {{ selectedNodes.length > 1 ? "Delete nodes" : "Delete node" }}
+        {{ selectedNodes.length > 1 ? "Delete nodes" : selectedNodes.length ? "Delete node" : "Delete route" }}
       </button>
       <button
         :disabled="blockTarget < 0 || addingNode || selectedNodes.length > 1"
